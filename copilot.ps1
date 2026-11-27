@@ -328,12 +328,16 @@ function Invoke-Compose {
         [string[]]$Arguments,
 
         [ValidateSet("base", "dotnet")]
-        [string]$BuildTarget = "base"
+        [string]$BuildTarget = "base",
+
+        [bool]$KerberosEnabled = $false
     )
 
     $previousBuildTarget = $env:COPILOT_BUILD_TARGET
+    $previousKerberosEnabled = $env:COPILOT_KERBEROS_ENABLED
     try {
         $env:COPILOT_BUILD_TARGET = $BuildTarget
+        $env:COPILOT_KERBEROS_ENABLED = if ($KerberosEnabled) { "1" } else { "0" }
         if ($null -ne (Get-Command "docker-compose" -ErrorAction SilentlyContinue)) {
             & docker-compose @Arguments
             return
@@ -345,6 +349,7 @@ function Invoke-Compose {
         throw "Docker Compose startup failed: neither 'docker-compose' nor 'docker' was found in PATH."
     } finally {
         $env:COPILOT_BUILD_TARGET = $previousBuildTarget
+        $env:COPILOT_KERBEROS_ENABLED = $previousKerberosEnabled
     }
 }
 
@@ -373,8 +378,36 @@ function Read-WorkspaceConfiguration {
         throw "Invalid copilot.dockerBuildTarget in '$($WorkspaceFile.FullName)': expected 'base' or 'dotnet'."
     }
 
+    $kerberosEnabled = $workspaceData.settings.'copilot.kerberosEnabled'
+    if ($null -eq $kerberosEnabled) {
+        $kerberosEnabled = $false
+    }
+    if ($kerberosEnabled -isnot [bool]) {
+        throw "Invalid copilot.kerberosEnabled in '$($WorkspaceFile.FullName)': expected a boolean."
+    }
+    $kerberosConfig = $null
+    if ($kerberosEnabled) {
+        $configPath = $workspaceData.settings.'copilot.kerberosConfig'
+        if ($configPath -isnot [string] -or [string]::IsNullOrWhiteSpace($configPath)) {
+            throw "Invalid copilot.kerberosConfig in '$($WorkspaceFile.FullName)': expected a nonempty file path."
+        }
+        $candidate = if ([System.IO.Path]::IsPathRooted($configPath)) {
+            $configPath
+        } else {
+            Join-Path $workspaceFileDirectory $configPath
+        }
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            throw "Kerberos configuration file does not exist or is unreadable: $candidate"
+        }
+        $kerberosConfig = (Get-Item -LiteralPath $candidate -ErrorAction Stop).FullName
+        $stream = [System.IO.File]::OpenRead($kerberosConfig)
+        $stream.Dispose()
+    }
+
     return @{
         BuildTarget = $buildTarget
+        KerberosEnabled = $kerberosEnabled
+        KerberosConfig = $kerberosConfig
         Root = Resolve-WorkspaceDirectory `
             -WorkspaceFileDirectory $workspaceFileDirectory `
             -FolderPath ([string]$rootEntry.path) `
@@ -434,6 +467,8 @@ function Invoke-CopilotLauncher {
     $workspaceFile = $null
     $workspaceDisplay = "<current directory defaults>"
     $buildTarget = "base"
+    $kerberosEnabled = $false
+    $kerberosConfig = $null
 
     if ($workspaceFiles.Count -gt 0) {
         $workspaceFile = Select-WorkspaceFile -WorkspaceFiles $workspaceFiles
@@ -446,6 +481,8 @@ function Invoke-CopilotLauncher {
         $root = $configuration.Root
         $workspace = $configuration.Workspace
         $buildTarget = $configuration.BuildTarget
+        $kerberosEnabled = $configuration.KerberosEnabled
+        $kerberosConfig = $configuration.KerberosConfig
         $workspaceDisplay = $workspaceFile.FullName
     } else {
         $root = (Get-Item -LiteralPath $currentDirectory -ErrorAction Stop).FullName
@@ -468,6 +505,7 @@ function Invoke-CopilotLauncher {
 
     Write-Host ("VS Code workspace: {0}" -f $workspaceDisplay)
     Write-Host ("Docker build target: {0}" -f $buildTarget)
+    Write-Host ("Kerberos enabled:   {0}" -f $kerberosEnabled)
     Write-Host ("Host root:          {0}" -f $root)
     Write-Host ("Host workspace:     {0}" -f $workspace)
     Write-Host ("Docker mount:       {0} -> /workspace" -f $root)
@@ -489,15 +527,17 @@ function Invoke-CopilotLauncher {
         "--name", $containerName,
         "-v", "${root}:/workspace",
         "--workdir", $containerWorkspace,
-        "-e", "COPILOT_CONFIG_DIR=$containerConfig",
-        "copilot",
-        "copilot"
+        "-e", "COPILOT_CONFIG_DIR=$containerConfig"
     )
+    if ($kerberosEnabled) {
+        $dockerArgs += @("-v", "${kerberosConfig}:/etc/krb5.conf:ro")
+    }
+    $dockerArgs += @("copilot", "copilot")
     $dockerArgs += $mandatoryCopilotArgs
     $dockerArgs += $Arguments
 
     try {
-        Invoke-Compose -Arguments $dockerArgs -BuildTarget $buildTarget
+        Invoke-Compose -Arguments $dockerArgs -BuildTarget $buildTarget -KerberosEnabled $kerberosEnabled
     } catch {
         throw "Docker Compose startup failed: $($_.Exception.Message)"
     }

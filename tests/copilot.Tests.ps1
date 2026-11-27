@@ -12,6 +12,7 @@ $global:CopilotTestPromptResponses = @()
 function global:docker-compose {
     $global:CopilotTestDockerArgs = @($args)
     $global:CopilotTestBuildTarget = $env:COPILOT_BUILD_TARGET
+    $global:CopilotTestKerberosEnabled = $env:COPILOT_KERBEROS_ENABLED
     $global:LASTEXITCODE = $global:CopilotTestDockerExitCode
 }
 
@@ -163,6 +164,7 @@ try {
     Set-WorkspaceFile -Path (Join-Path $equalDirectory "equal.code-workspace") -RootPath "." -WorkspacePath "."
     Invoke-TestLauncher -WorkingDirectory $equalDirectory -Arguments @("--help") | Out-Null
     Assert-Equal -Expected "base" -Actual $global:CopilotTestBuildTarget -Message "Absent setting defaults to base."
+    Assert-Equal -Expected "0" -Actual $global:CopilotTestKerberosEnabled -Message "Kerberos is opt-in."
     Assert-Equal -Expected "/workspace" -Actual (Get-DockerArgumentAfter "--workdir") -Message "Equal Root/Workspace cwd."
     Assert-Equal -Expected "/workspace/.copilot" -Actual ((Get-DockerArgumentAfter "-e") -replace "^COPILOT_CONFIG_DIR=", "") -Message "Workspace Copilot config path."
 
@@ -223,6 +225,52 @@ try {
         }
     } finally {
         $env:COPILOT_BUILD_TARGET = $previousTarget
+    }
+
+    $kerberosDirectory = Join-Path $testRoot "kerberos with spaces"
+    New-Item -ItemType Directory -Path (Join-Path $kerberosDirectory "project") -Force | Out-Null
+    $kerberosWorkspace = Join-Path $kerberosDirectory "kerberos.code-workspace"
+    $kerberosConfig = Join-Path $kerberosDirectory "ad config.conf"
+    Set-Content -LiteralPath $kerberosConfig -Value "[libdefaults]`n default_realm = EXAMPLE.TEST"
+    $previousKerberos = $env:COPILOT_KERBEROS_ENABLED
+    try {
+        $env:COPILOT_KERBEROS_ENABLED = "inherited-value"
+        foreach ($target in @("base", "dotnet")) {
+            Set-WorkspaceFile -Path $kerberosWorkspace -RootPath "." -WorkspacePath "project" -TargetSetting @"
+    "copilot.dockerBuildTarget": "$target",
+    "copilot.kerberosEnabled": true,
+    "copilot.kerberosConfig": "ad config.conf",
+"@
+            Invoke-TestLauncher -WorkingDirectory $kerberosDirectory | Out-Null
+            Assert-Equal -Expected "1" -Actual $global:CopilotTestKerberosEnabled -Message "Kerberos build argument."
+            Assert-Equal -Expected $target -Actual $global:CopilotTestBuildTarget -Message "Kerberos preserves SDK selection."
+            Assert-True -Condition ($global:CopilotTestDockerArgs -contains "${kerberosConfig}:/etc/krb5.conf:ro") -Message "Read-only config mount."
+            Assert-Equal -Expected "inherited-value" -Actual $env:COPILOT_KERBEROS_ENABLED -Message "Caller Kerberos environment restored."
+        }
+        $absoluteConfig = $kerberosConfig.Replace("\", "\\")
+        Set-WorkspaceFile -Path $kerberosWorkspace -RootPath "." -WorkspacePath "." -TargetSetting ('"copilot.kerberosEnabled": true, "copilot.kerberosConfig": "' + $absoluteConfig + '",')
+        Invoke-TestLauncher -WorkingDirectory $kerberosDirectory | Out-Null
+        foreach ($setting in @("false", "null", "absent")) {
+            $settingText = if ($setting -eq "absent") { "" } else { '"copilot.kerberosEnabled": ' + $setting + ',' }
+            Set-WorkspaceFile -Path $kerberosWorkspace -RootPath "." -WorkspacePath "." -TargetSetting $settingText
+            Invoke-TestLauncher -WorkingDirectory $kerberosDirectory | Out-Null
+            Assert-Equal -Expected "0" -Actual $global:CopilotTestKerberosEnabled -Message "Disabled Kerberos overrides inherited setting."
+            Assert-True -Condition (-not ($global:CopilotTestDockerArgs -like "*:/etc/krb5.conf:ro")) -Message "Disabled feature mounted config."
+        }
+        Invoke-TestLauncher -WorkingDirectory $kerberosDirectory -Arguments @("--stack-show-auth") | Out-Null
+        Assert-Equal -Expected "0" -Actual $global:CopilotTestKerberosEnabled -Message "Stack commands disable Kerberos."
+        foreach ($setting in @('"true"', '1', '[]', '{}')) {
+            Set-WorkspaceFile -Path $kerberosWorkspace -RootPath "." -WorkspacePath "." -TargetSetting ('"copilot.kerberosEnabled": ' + $setting + ',')
+            Assert-ThrowsLike -Action { Invoke-TestLauncher -WorkingDirectory $kerberosDirectory | Out-Null } -Pattern "*Invalid copilot.kerberosEnabled*" -Message "Invalid boolean $setting."
+            Assert-Equal -Expected 0 -Actual $global:CopilotTestDockerArgs.Count -Message "Invalid boolean invoked Compose."
+        }
+        foreach ($config in @('null', '""', '[]', '"missing.conf"', '"."')) {
+            Set-WorkspaceFile -Path $kerberosWorkspace -RootPath "." -WorkspacePath "." -TargetSetting ('"copilot.kerberosEnabled": true, "copilot.kerberosConfig": ' + $config + ',')
+            Assert-ThrowsLike -Action { Invoke-TestLauncher -WorkingDirectory $kerberosDirectory | Out-Null } -Pattern "*Kerberos*" -Message "Invalid config $config."
+            Assert-Equal -Expected 0 -Actual $global:CopilotTestDockerArgs.Count -Message "Invalid config invoked Compose."
+        }
+    } finally {
+        $env:COPILOT_KERBEROS_ENABLED = $previousKerberos
     }
 
     $composeContent = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) "docker-compose.yaml") -Raw
@@ -322,6 +370,7 @@ try {
     Remove-Item Function:\global:Read-Host -ErrorAction SilentlyContinue
     Remove-Variable CopilotTestDockerArgs -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable CopilotTestBuildTarget -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable CopilotTestKerberosEnabled -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable CopilotTestDockerExitCode -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable CopilotTestPromptResponses -Scope Global -ErrorAction SilentlyContinue
 }

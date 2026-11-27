@@ -96,6 +96,7 @@ cat >"$MOCK_BIN/docker-compose" <<'EOF'
 #!/bin/sh
 printf '%s\0' "$@" >"$COPILOT_TEST_ARGUMENTS"
 printf '%s' "$COPILOT_BUILD_TARGET" >"$COPILOT_TEST_ARGUMENTS.target"
+printf '%s' "$COPILOT_KERBEROS_ENABLED" >"$COPILOT_TEST_ARGUMENTS.kerberos"
 exit "${COPILOT_TEST_EXIT_CODE:-0}"
 EOF
 chmod +x -- "$MOCK_BIN/docker-compose"
@@ -119,6 +120,7 @@ mkdir -p -- "$NESTED_WORKSPACE"
 write_workspace "$NESTED_WORKSPACE/nested.code-workspace" "../../.." "."
 run_launcher "$NESTED_WORKSPACE" "" chat --model test-model >/dev/null
 assert_equal base "$(<"$ARGUMENTS_FILE.target")" "Absent setting defaults to base."
+assert_equal 0 "$(<"$ARGUMENTS_FILE.kerberos")" "Kerberos is opt-in."
 load_arguments
 assert_equal \
     "/workspace/Applications/Area/My Application" \
@@ -205,6 +207,61 @@ for setting in '"unknown"' '"Dotnet"' true 42 '[]' '{}'; do
     fi
     assert_contains "$target_output" "Invalid copilot.dockerBuildTarget" "Invalid target error."
     [[ ! -e "$ARGUMENTS_FILE" ]] || fail "Invalid target invoked Compose."
+done
+
+KERBEROS_DIRECTORY="$TEST_ROOT/kerberos with spaces"
+mkdir -p -- "$KERBEROS_DIRECTORY/project"
+printf '[libdefaults]\n default_realm = EXAMPLE.TEST\n' >"$KERBEROS_DIRECTORY/ad config.conf"
+for target in base dotnet; do
+    write_workspace "$KERBEROS_DIRECTORY/kerberos.code-workspace" "." "project" \
+        "\"copilot.dockerBuildTarget\": \"$target\",
+         \"copilot.kerberosEnabled\": true,
+         \"copilot.kerberosConfig\": \"ad config.conf\","
+    run_launcher "$KERBEROS_DIRECTORY" "" --help >/dev/null
+    assert_equal 1 "$(<"$ARGUMENTS_FILE.kerberos")" "Kerberos build argument."
+    assert_equal "$target" "$(<"$ARGUMENTS_FILE.target")" "Kerberos preserves SDK selection."
+    load_arguments
+    assert_contains "${DOCKER_ARGUMENTS[*]}" \
+        "$KERBEROS_DIRECTORY/ad config.conf:/etc/krb5.conf:ro" "Read-only config mount."
+    assert_contains "${DOCKER_ARGUMENTS[*]}" \
+        "KRB5CCNAME=FILE:/tmp/krb5cc_$(id -u)" "Cache follows mapped UID."
+done
+write_workspace "$KERBEROS_DIRECTORY/kerberos.code-workspace" "." "." \
+    "\"copilot.kerberosEnabled\": true,
+     \"copilot.kerberosConfig\": \"$KERBEROS_DIRECTORY/ad config.conf\","
+run_launcher "$KERBEROS_DIRECTORY" "" --help >/dev/null
+for setting in false null; do
+    write_workspace "$KERBEROS_DIRECTORY/kerberos.code-workspace" "." "." \
+        "\"copilot.kerberosEnabled\": $setting,"
+    COPILOT_KERBEROS_ENABLED=1 run_launcher "$KERBEROS_DIRECTORY" "" --help >/dev/null
+    assert_equal 0 "$(<"$ARGUMENTS_FILE.kerberos")" "Disabled Kerberos overrides inherited setting."
+    load_arguments
+    [[ "${DOCKER_ARGUMENTS[*]}" != *"/etc/krb5.conf"* ]] || fail "Disabled feature mounted config."
+done
+write_workspace "$KERBEROS_DIRECTORY/kerberos.code-workspace" "." "."
+COPILOT_KERBEROS_ENABLED=1 run_launcher "$KERBEROS_DIRECTORY" "" --help >/dev/null
+assert_equal 0 "$(<"$ARGUMENTS_FILE.kerberos")" "Absent setting overrides inherited Kerberos."
+COPILOT_KERBEROS_ENABLED=1 run_launcher "$KERBEROS_DIRECTORY" "" --stack-show-auth >/dev/null
+assert_equal 0 "$(<"$ARGUMENTS_FILE.kerberos")" "Stack commands disable Kerberos."
+for setting in '"true"' 1 '[]' '{}'; do
+    write_workspace "$KERBEROS_DIRECTORY/kerberos.code-workspace" "." "." \
+        "\"copilot.kerberosEnabled\": $setting,"
+    rm -f -- "$ARGUMENTS_FILE"
+    if kerberos_output=$(run_launcher "$KERBEROS_DIRECTORY" "" --help 2>&1); then
+        fail "Invalid Kerberos setting $setting was accepted."
+    fi
+    assert_contains "$kerberos_output" "Invalid copilot.kerberosEnabled" "Invalid boolean error."
+    [[ ! -e "$ARGUMENTS_FILE" ]] || fail "Invalid Kerberos setting invoked Compose."
+done
+for config in 'null' '""' '[]' '"missing.conf"' '"."'; do
+    write_workspace "$KERBEROS_DIRECTORY/kerberos.code-workspace" "." "." \
+        "\"copilot.kerberosEnabled\": true, \"copilot.kerberosConfig\": $config,"
+    rm -f -- "$ARGUMENTS_FILE"
+    if kerberos_output=$(run_launcher "$KERBEROS_DIRECTORY" "" --help 2>&1); then
+        fail "Invalid Kerberos config $config was accepted."
+    fi
+    assert_contains "${kerberos_output,,}" "kerberos" "Invalid config error."
+    [[ ! -e "$ARGUMENTS_FILE" ]] || fail "Invalid Kerberos config invoked Compose."
 done
 
 CREATE_DIRECTORY="$TEST_ROOT/create"

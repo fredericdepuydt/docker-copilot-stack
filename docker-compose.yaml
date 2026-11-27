@@ -3,8 +3,10 @@ services:
     build:
       context: ./build/copilot
       target: ${COPILOT_BUILD_TARGET:-base}
+      args:
+        COPILOT_KERBEROS_ENABLED: ${COPILOT_KERBEROS_ENABLED:-0}
     # Keep variants separate when switching between workspaces without rebuilding.
-    image: ${COMPOSE_PROJECT_NAME:-copilot}-copilot:${COPILOT_BUILD_TARGET:-base}
+    image: ${COMPOSE_PROJECT_NAME:-copilot}-copilot:${COPILOT_BUILD_TARGET:-base}-kerberos-${COPILOT_KERBEROS_ENABLED:-0}
     # Launchers provide a unique project-specific name for `docker compose run` containers.
     working_dir: /workspace
     #stdin_open: true
@@ -12,6 +14,7 @@ services:
     environment:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
+      - KRB5CCNAME=FILE:/tmp/krb5cc_${PUID:-1000}
       - COPILOT_CONFIG_DIR=${COPILOT_CONFIG_DIR:-/workspace/.copilot}
       - COPILOT_AUTO_ALLOW_ALL=${COPILOT_AUTO_ALLOW_ALL:-0}
       - COPILOT_STACK_CONFIG_DIR=/copilot-stack-config

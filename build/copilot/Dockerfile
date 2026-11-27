@@ -12,6 +12,16 @@ RUN apt-get update && apt-get install -y \
 # Add certificates
 COPY certs/ /usr/local/share/ca-certificates/
 RUN update-ca-certificates
+
+ARG COPILOT_KERBEROS_ENABLED=0
+RUN case "$COPILOT_KERBEROS_ENABLED" in \
+      1) apt-get update && apt-get install -y --no-install-recommends \
+           krb5-user libgssapi-krb5-2 \
+           && rm -rf /var/lib/apt/lists/* ;; \
+      0) ;; \
+      *) echo "COPILOT_KERBEROS_ENABLED must be 0 or 1." >&2; exit 1 ;; \
+    esac
+
 # ARG for the Copilot CLI version - passed from build process
 # This ensures cache invalidation when a new version is available
 ARG COPILOT_VERSION=latest

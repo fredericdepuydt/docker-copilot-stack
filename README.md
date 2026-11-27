@@ -142,6 +142,7 @@ Before Docker starts, the resolved mapping is displayed:
 ```text
 VS Code workspace: <workspace-file>
 Docker build target: <base-or-dotnet>
+Kerberos enabled:   <0-or-1>
 Host root:          <resolved-root>
 Host workspace:     <resolved-workspace>
 Docker mount:       <resolved-root> -> /workspace
@@ -154,7 +155,7 @@ Copilot mode:       YOLO, all paths allowed
 
 When no workspace file is used, `VS Code workspace` displays `<current directory defaults>`.
 `Container user` is shown by the Linux launcher; the PowerShell launcher uses
-the Compose environment defaults.
+the Compose environment defaults. PowerShell displays Kerberos as `True` or `False`.
 
 ### Workspace-scoped state and central login
 
@@ -223,6 +224,112 @@ docker-compose build
 docker-compose run --rm copilot dotnet --list-sdks
 Remove-Item Env:COPILOT_BUILD_TARGET
 ```
+
+### Optional Kerberos authentication for .NET databases
+
+Enable the Kerberos client independently of the SDK selection in your
+`.code-workspace` settings:
+
+```json
+"settings": {
+  "copilot.dockerBuildTarget": "dotnet",
+  "copilot.kerberosEnabled": true,
+  "copilot.kerberosConfig": "./krb5.conf"
+}
+```
+
+`copilot.kerberosEnabled` defaults to `false` when absent or null; otherwise it
+must be a JSON boolean. Both launchers override inherited
+`COPILOT_KERBEROS_ENABLED` values. Enabled images install `krb5-user` and
+`libgssapi-krb5-2`; disabled images do not add these packages. Image tags include
+both selections, for example `dotnet-kerberos-1` versus `dotnet-kerberos-0`.
+Stack authentication commands and workspaces without settings disable Kerberos.
+
+When enabled, `copilot.kerberosConfig` is required. It must reference a readable
+host file, either absolute or relative to the **`.code-workspace` file**, not
+the selected Workspace folder. The launchers validate it and mount it read-only
+at `/etc/krb5.conf`. Ensure the mapped container user can also read it. Keep
+organization-specific configuration local; never store passwords, keytabs, or
+ticket caches in source control or the image.
+
+Obtain your actual AD realm, domain controllers, and domain mappings from your
+AD team. The realm is **not necessarily `SIDMAR.BE`**. For example, replace all
+placeholders in this local `krb5.conf` before use:
+
+```ini
+[libdefaults]
+    default_realm = YOUR.AD.REALM
+    rdns = false
+
+[realms]
+    YOUR.AD.REALM = {
+        kdc = dc1.your.ad.domain
+        kdc = dc2.your.ad.domain
+    }
+
+[domain_realm]
+    .your.ad.domain = YOUR.AD.REALM
+    your.ad.domain = YOUR.AD.REALM
+```
+
+The container must have corporate DNS and network access to the domain
+controllers and SQL Server. Configure Docker/Compose DNS for your network if
+necessary. The host (or Docker Desktop VM) clock must be synchronized; the
+container shares that clock. Installing Kerberos does not configure any of these
+infrastructure prerequisites.
+
+Rebuild the selected variant explicitly (direct Compose commands do not read
+workspace settings):
+
+```bash
+COPILOT_BUILD_TARGET=dotnet COPILOT_KERBEROS_ENABLED=1 docker-compose build
+```
+
+```powershell
+$env:COPILOT_BUILD_TARGET = "dotnet"
+$env:COPILOT_KERBEROS_ENABLED = "1"
+docker-compose build
+Remove-Item Env:COPILOT_BUILD_TARGET, Env:COPILOT_KERBEROS_ENABLED
+```
+
+Launch `copilot` from the directory containing the workspace file. While it
+runs, open your own terminal in that **same container**, using the printed
+container name and mapped UID/GID (PowerShell defaults to `1000:1000`):
+
+```bash
+docker exec -it --user 1000:1000 copilot-<project>-<timestamp> bash
+```
+
+Compose sets `KRB5CCNAME=FILE:/tmp/krb5cc_<PUID>` in the container environment.
+The Linux launcher also sets it explicitly to match its UID override. This
+makes the cache visible to the already-running Copilot process and subsequent
+terminals; exporting a variable only in your terminal cannot update an existing
+process's environment.
+
+In that terminal, verify the Linux user and cache, then obtain a ticket:
+
+```bash
+id
+echo "$KRB5CCNAME"   # Must match FILE:/tmp/krb5cc_$(id -u)
+kinit your.username@YOUR.AD.REALM
+klist
+kvno MSSQLSvc/DBFTNTSDVLP.sidmar.be:1433
+cd /workspace/path/to/generator
+dotnet run --project FTNTS.CodeGenerator.csproj -c Release --no-build
+```
+
+`kinit` prompts for your password interactively: **do not paste it into chat**.
+Use the actual SQL Server hostname and port in `kvno`; have your AD/DBA team
+verify that SPN if it fails. No connection-string change is required for an
+application already configured for integrated authentication. Copilot-issued
+commands must use the same Linux user, container, and ticket cache. The Release
+output must already exist for `--no-build`.
+
+Tickets expire: renew or repeat `kinit` as permitted by your AD policy, and use
+`kdestroy` to remove them when finished. The cache is container-local and is
+removed when the launcher's `--rm` container exits; it is not shared across
+launches. For direct Compose runs, use the same build variables and add
+`-v /absolute/path/krb5.conf:/etc/krb5.conf:ro` yourself.
 
 ### User ID mapping
 
