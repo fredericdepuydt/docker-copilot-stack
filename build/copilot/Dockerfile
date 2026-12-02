@@ -6,7 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # Install base tools and GPG support for external package repositories.
 RUN apt-get update && apt-get install -y \
-  curl gpg git gosu ca-certificates expect apt-transport-https \
+  curl gpg git gosu ca-certificates expect apt-transport-https python3 \
   && rm -rf /var/lib/apt/lists/*
 
 # Add certificates

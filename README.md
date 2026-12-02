@@ -182,7 +182,7 @@ Only launch it from a trusted codebase, review the resolved directories printed 
 
 ### Docker build targets and optional .NET SDKs
 
-The default `base` target includes Node.js, Copilot CLI, common tools, custom
+The default `base` target includes Node.js, Python 3, Copilot CLI, common tools, custom
 certificates, and the existing entrypoint. It contains neither .NET SDKs nor
 Microsoft's package repository. The optional `dotnet` target extends `base`
 with the Microsoft repository and .NET 8 and .NET 10 SDKs. A plain
