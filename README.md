@@ -180,14 +180,13 @@ Only launch it from a trusted codebase, review the resolved directories printed 
 
 ## Configuration
 
-### Docker build targets and optional .NET SDKs
+### Image variants and optional .NET SDK
 
-The default `base` target includes Node.js, Python 3, Copilot CLI, common tools, custom
-certificates, and the existing entrypoint. It contains neither .NET SDKs nor
-Microsoft's package repository. The optional `dotnet` target extends `base`
-with the Microsoft repository and .NET 8 and .NET 10 SDKs. A plain
-`docker build ./build/copilot` also produces the lightweight image through
-the final `default` stage.
+The default `base` image includes Node.js, Python 3, Copilot CLI, common tools,
+custom certificates, and the existing entrypoint. It contains neither the
+.NET SDK nor Microsoft's package repository. The optional .NET feature adds
+the Microsoft repository and .NET 10 SDK. A plain
+`docker build ./build/copilot` produces the lightweight base image.
 
 Opt in from the selected `.code-workspace` file:
 
@@ -204,25 +203,32 @@ setting resolves to `base`; explicit `base` is also accepted. Other values are
 rejected. No workspace file, newly generated workspaces, and stack authentication
 commands use `base`. The repository's own workspace leaves the setting absent.
 
-The launchers pass the resolved `COPILOT_BUILD_TARGET` in Compose's environment,
-overriding any inherited value for that invocation. Compose uses it for both the
-build target and a separate image tag per variant, so switching workspaces cannot
-reuse the other variant. Compose builds a missing image on first launch; rebuild
+The launchers translate workspace settings to `CONTAINER_VARIANT`, overriding any
+inherited value for that invocation. Compose uses it for both the build and image
+tag, so switching workspaces cannot reuse the wrong variant. Compose builds a missing image on first launch; rebuild
 explicitly after changing the Dockerfile, certificates, or Copilot version.
 
-Direct Compose commands do not parse workspace files. They default to `base`;
-set the environment variable for **both build and run** to select .NET:
+Direct Compose commands do not parse workspace files. Set `CONTAINER_VARIANT`
+for **both build and run**. Supported values are `base` (the default when unset
+or empty), `dotnet`, `kerberos`, and `kerberos-dotnet`. The tag matches the
+selected value, for example `copilot-copilot:base` or
+`copilot-copilot:kerberos-dotnet`. Unknown combinations fail the build.
+For direct Compose use, `CONTAINER_VARIANT` replaces the former
+`COPILOT_BUILD_TARGET` and `COPILOT_KERBEROS_ENABLED` variables; they no longer
+select image features.
+
+To select .NET:
 
 ```bash
-COPILOT_BUILD_TARGET=dotnet docker-compose build
-COPILOT_BUILD_TARGET=dotnet docker-compose run --rm copilot dotnet --list-sdks
+CONTAINER_VARIANT=dotnet docker-compose build
+CONTAINER_VARIANT=dotnet docker-compose run --rm copilot dotnet --list-sdks
 ```
 
 ```powershell
-$env:COPILOT_BUILD_TARGET = "dotnet"
+$env:CONTAINER_VARIANT = "dotnet"
 docker-compose build
 docker-compose run --rm copilot dotnet --list-sdks
-Remove-Item Env:COPILOT_BUILD_TARGET
+Remove-Item Env:CONTAINER_VARIANT
 ```
 
 ### Optional Kerberos authentication for .NET databases
@@ -239,10 +245,10 @@ Enable the Kerberos client independently of the SDK selection in your
 ```
 
 `copilot.kerberosEnabled` defaults to `false` when absent or null; otherwise it
-must be a JSON boolean. Both launchers override inherited
-`COPILOT_KERBEROS_ENABLED` values. Enabled images install `krb5-user` and
-`libgssapi-krb5-2`; disabled images do not add these packages. Image tags include
-both selections, for example `dotnet-kerberos-1` versus `dotnet-kerberos-0`.
+must be a JSON boolean. Enabled images install `krb5-user` and
+`libgssapi-krb5-2`; disabled images do not explicitly add these packages.
+For example, the .NET image tag is `dotnet` without Kerberos and
+`kerberos-dotnet` with it.
 Stack authentication commands and workspaces without settings disable Kerberos.
 
 When enabled, `copilot.kerberosConfig` is required. It must reference a readable
@@ -282,14 +288,13 @@ Rebuild the selected variant explicitly (direct Compose commands do not read
 workspace settings):
 
 ```bash
-COPILOT_BUILD_TARGET=dotnet COPILOT_KERBEROS_ENABLED=1 docker-compose build
+CONTAINER_VARIANT=kerberos-dotnet docker-compose build
 ```
 
 ```powershell
-$env:COPILOT_BUILD_TARGET = "dotnet"
-$env:COPILOT_KERBEROS_ENABLED = "1"
+$env:CONTAINER_VARIANT = "kerberos-dotnet"
 docker-compose build
-Remove-Item Env:COPILOT_BUILD_TARGET, Env:COPILOT_KERBEROS_ENABLED
+Remove-Item Env:CONTAINER_VARIANT
 ```
 
 Launch `copilot` from the directory containing the workspace file. While it

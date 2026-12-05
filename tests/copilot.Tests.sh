@@ -97,6 +97,7 @@ cat >"$MOCK_BIN/docker-compose" <<'EOF'
 printf '%s\0' "$@" >"$COPILOT_TEST_ARGUMENTS"
 printf '%s' "$COPILOT_BUILD_TARGET" >"$COPILOT_TEST_ARGUMENTS.target"
 printf '%s' "$COPILOT_KERBEROS_ENABLED" >"$COPILOT_TEST_ARGUMENTS.kerberos"
+printf '%s' "$CONTAINER_VARIANT" >"$COPILOT_TEST_ARGUMENTS.variants"
 exit "${COPILOT_TEST_EXIT_CODE:-0}"
 EOF
 chmod +x -- "$MOCK_BIN/docker-compose"
@@ -121,6 +122,7 @@ write_workspace "$NESTED_WORKSPACE/nested.code-workspace" "../../.." "."
 run_launcher "$NESTED_WORKSPACE" "" chat --model test-model >/dev/null
 assert_equal base "$(<"$ARGUMENTS_FILE.target")" "Absent setting defaults to base."
 assert_equal 0 "$(<"$ARGUMENTS_FILE.kerberos")" "Kerberos is opt-in."
+assert_equal base "$(<"$ARGUMENTS_FILE.variants")" "Default image variant."
 load_arguments
 assert_equal \
     "/workspace/Applications/Area/My Application" \
@@ -194,6 +196,7 @@ for setting in '"dotnet"' '"base"' '""' '"   "' null; do
     expected_target=base
     [[ "$setting" != '"dotnet"' ]] || expected_target=dotnet
     assert_equal "$expected_target" "$(<"$ARGUMENTS_FILE.target")" "Workspace target $setting."
+    assert_equal "$expected_target" "$(<"$ARGUMENTS_FILE.variants")" "Image variant for $setting."
 done
 write_workspace "$TARGET_DIRECTORY/target.code-workspace" "." "."
 COPILOT_BUILD_TARGET=dotnet run_launcher "$TARGET_DIRECTORY" "" --help >/dev/null
@@ -220,6 +223,9 @@ for target in base dotnet; do
     run_launcher "$KERBEROS_DIRECTORY" "" --help >/dev/null
     assert_equal 1 "$(<"$ARGUMENTS_FILE.kerberos")" "Kerberos build argument."
     assert_equal "$target" "$(<"$ARGUMENTS_FILE.target")" "Kerberos preserves SDK selection."
+    expected_variant=kerberos
+    [[ "$target" != dotnet ]] || expected_variant=kerberos-dotnet
+    assert_equal "$expected_variant" "$(<"$ARGUMENTS_FILE.variants")" "Combined image variant."
     load_arguments
     assert_contains "${DOCKER_ARGUMENTS[*]}" \
         "$KERBEROS_DIRECTORY/ad config.conf:/etc/krb5.conf:ro" "Read-only config mount."
@@ -233,8 +239,9 @@ run_launcher "$KERBEROS_DIRECTORY" "" --help >/dev/null
 for setting in false null; do
     write_workspace "$KERBEROS_DIRECTORY/kerberos.code-workspace" "." "." \
         "\"copilot.kerberosEnabled\": $setting,"
-    COPILOT_KERBEROS_ENABLED=1 run_launcher "$KERBEROS_DIRECTORY" "" --help >/dev/null
+    CONTAINER_VARIANT=kerberos-dotnet COPILOT_KERBEROS_ENABLED=1 run_launcher "$KERBEROS_DIRECTORY" "" --help >/dev/null
     assert_equal 0 "$(<"$ARGUMENTS_FILE.kerberos")" "Disabled Kerberos overrides inherited setting."
+    assert_equal base "$(<"$ARGUMENTS_FILE.variants")" "Disabled Kerberos overrides inherited variant."
     load_arguments
     [[ "${DOCKER_ARGUMENTS[*]}" != *"/etc/krb5.conf"* ]] || fail "Disabled feature mounted config."
 done
@@ -243,6 +250,7 @@ COPILOT_KERBEROS_ENABLED=1 run_launcher "$KERBEROS_DIRECTORY" "" --help >/dev/nu
 assert_equal 0 "$(<"$ARGUMENTS_FILE.kerberos")" "Absent setting overrides inherited Kerberos."
 COPILOT_KERBEROS_ENABLED=1 run_launcher "$KERBEROS_DIRECTORY" "" --stack-show-auth >/dev/null
 assert_equal 0 "$(<"$ARGUMENTS_FILE.kerberos")" "Stack commands disable Kerberos."
+assert_equal base "$(<"$ARGUMENTS_FILE.variants")" "Stack commands use base variant."
 for setting in '"true"' 1 '[]' '{}'; do
     write_workspace "$KERBEROS_DIRECTORY/kerberos.code-workspace" "." "." \
         "\"copilot.kerberosEnabled\": $setting,"

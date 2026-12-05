@@ -17,6 +17,7 @@ COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yaml"
 # Workspace configuration is authoritative, including when no workspace is selected.
 export COPILOT_BUILD_TARGET=base
 export COPILOT_KERBEROS_ENABLED=0
+export CONTAINER_VARIANT=base
 KERBEROS_CONFIG=
 
 fail() {
@@ -268,6 +269,12 @@ PERL
         fail "Workspace parser returned an unexpected result for '$workspace_file'."
     COPILOT_BUILD_TARGET=${WORKSPACE_FOLDER_PATHS[2]}
     COPILOT_KERBEROS_ENABLED=${WORKSPACE_FOLDER_PATHS[3]}
+    if [[ "$COPILOT_KERBEROS_ENABLED" == 1 ]]; then
+        CONTAINER_VARIANT=kerberos
+        [[ "$COPILOT_BUILD_TARGET" != dotnet ]] || CONTAINER_VARIANT=kerberos-dotnet
+    else
+        CONTAINER_VARIANT=$COPILOT_BUILD_TARGET
+    fi
     if [[ "$COPILOT_KERBEROS_ENABLED" == 1 ]]; then
         KERBEROS_CONFIG=${WORKSPACE_FOLDER_PATHS[4]}
         if [[ "$KERBEROS_CONFIG" != /* ]]; then

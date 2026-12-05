@@ -335,9 +335,17 @@ function Invoke-Compose {
 
     $previousBuildTarget = $env:COPILOT_BUILD_TARGET
     $previousKerberosEnabled = $env:COPILOT_KERBEROS_ENABLED
+    $previousVariants = $env:CONTAINER_VARIANT
     try {
         $env:COPILOT_BUILD_TARGET = $BuildTarget
         $env:COPILOT_KERBEROS_ENABLED = if ($KerberosEnabled) { "1" } else { "0" }
+        $env:CONTAINER_VARIANT = if ($KerberosEnabled -and $BuildTarget -eq "dotnet") {
+            "kerberos-dotnet"
+        } elseif ($KerberosEnabled) {
+            "kerberos"
+        } else {
+            $BuildTarget
+        }
         if ($null -ne (Get-Command "docker-compose" -ErrorAction SilentlyContinue)) {
             & docker-compose @Arguments
             return
@@ -350,6 +358,7 @@ function Invoke-Compose {
     } finally {
         $env:COPILOT_BUILD_TARGET = $previousBuildTarget
         $env:COPILOT_KERBEROS_ENABLED = $previousKerberosEnabled
+        $env:CONTAINER_VARIANT = $previousVariants
     }
 }
 

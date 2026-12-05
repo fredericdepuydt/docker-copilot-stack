@@ -13,13 +13,27 @@ RUN apt-get update && apt-get install -y \
 COPY certs/ /usr/local/share/ca-certificates/
 RUN update-ca-certificates
 
-ARG COPILOT_KERBEROS_ENABLED=0
-RUN case "$COPILOT_KERBEROS_ENABLED" in \
-      1) apt-get update && apt-get install -y --no-install-recommends \
-           krb5-user libgssapi-krb5-2 \
-           && rm -rf /var/lib/apt/lists/* ;; \
-      0) ;; \
-      *) echo "COPILOT_KERBEROS_ENABLED must be 0 or 1." >&2; exit 1 ;; \
+ARG CONTAINER_VARIANT=base
+RUN case "$CONTAINER_VARIANT" in \
+      base|kerberos|dotnet|kerberos-dotnet) ;; \
+      *) echo "Invalid CONTAINER_VARIANT: $CONTAINER_VARIANT (expected base, kerberos, dotnet, or kerberos-dotnet)." >&2; exit 1 ;; \
+    esac
+
+RUN case "$CONTAINER_VARIANT" in \
+      kerberos|kerberos-dotnet) apt-get update && apt-get install -y --no-install-recommends \
+        krb5-user libgssapi-krb5-2 \
+        && rm -rf /var/lib/apt/lists/* ;; \
+    esac
+
+RUN case "$CONTAINER_VARIANT" in \
+      dotnet|kerberos-dotnet) \
+        mkdir -p /etc/apt/keyrings \
+        && curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor -o /etc/apt/keyrings/microsoft.gpg \
+        && chmod go+r /etc/apt/keyrings/microsoft.gpg \
+        && . /etc/os-release \
+        && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/microsoft.gpg] https://packages.microsoft.com/debian/${VERSION_ID}/prod ${VERSION_CODENAME} main" > /etc/apt/sources.list.d/microsoft-prod.list \
+        && apt-get update && apt-get install -y dotnet-sdk-10.0 \
+        && rm -rf /var/lib/apt/lists/* ;; \
     esac
 
 # ARG for the Copilot CLI version - passed from build process
@@ -51,19 +65,5 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 # The default command to run if none is provided.
 CMD [ "copilot", "--banner" ]
 
-# Optional SDKs inherit the common tools, certificates, and runtime configuration.
-FROM base AS dotnet
-
-# Add Microsoft's Debian package feed only to the .NET variant.
-RUN mkdir -p /etc/apt/keyrings \
-  && curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor -o /etc/apt/keyrings/microsoft.gpg \
-  && chmod go+r /etc/apt/keyrings/microsoft.gpg \
-  && . /etc/os-release \
-  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/microsoft.gpg] https://packages.microsoft.com/debian/${VERSION_ID}/prod ${VERSION_CODENAME} main" > /etc/apt/sources.list.d/microsoft-prod.list
-
-RUN apt-get update && apt-get install -y \
-  dotnet-sdk-10.0 \
-  && rm -rf /var/lib/apt/lists/*
-
-# A build without --target must remain lightweight.
+# A build without variants remains lightweight.
 FROM base AS default

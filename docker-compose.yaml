@@ -2,11 +2,10 @@ services:
   copilot:
     build:
       context: ./build/copilot
-      target: ${COPILOT_BUILD_TARGET:-base}
       args:
-        COPILOT_KERBEROS_ENABLED: ${COPILOT_KERBEROS_ENABLED:-0}
+        CONTAINER_VARIANT: ${CONTAINER_VARIANT:-base}
     # Keep variants separate when switching between workspaces without rebuilding.
-    image: ${COMPOSE_PROJECT_NAME:-copilot}-copilot:${COPILOT_BUILD_TARGET:-base}-kerberos-${COPILOT_KERBEROS_ENABLED:-0}
+    image: ${COMPOSE_PROJECT_NAME:-copilot}-copilot:${CONTAINER_VARIANT:-base}
     # Launchers provide a unique project-specific name for `docker compose run` containers.
     working_dir: /workspace
     #stdin_open: true
