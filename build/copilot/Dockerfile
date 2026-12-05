@@ -62,7 +62,6 @@ RUN mkdir -p /etc/apt/keyrings \
   && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/microsoft.gpg] https://packages.microsoft.com/debian/${VERSION_ID}/prod ${VERSION_CODENAME} main" > /etc/apt/sources.list.d/microsoft-prod.list
 
 RUN apt-get update && apt-get install -y \
-  dotnet-sdk-8.0 \
   dotnet-sdk-10.0 \
   && rm -rf /var/lib/apt/lists/*
 
