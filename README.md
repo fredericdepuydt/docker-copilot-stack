@@ -142,6 +142,7 @@ Before Docker starts, the resolved mapping is displayed:
 ```text
 VS Code workspace: <workspace-file>
 Docker build target: <base-or-dotnet>
+Kerberos enabled:   <0-or-1>
 Host root:          <resolved-root>
 Host workspace:     <resolved-workspace>
 Docker mount:       <resolved-root> -> /workspace
@@ -154,7 +155,7 @@ Copilot mode:       YOLO, all paths allowed
 
 When no workspace file is used, `VS Code workspace` displays `<current directory defaults>`.
 `Container user` is shown by the Linux launcher; the PowerShell launcher uses
-the Compose environment defaults.
+the Compose environment defaults. PowerShell displays Kerberos as `True` or `False`.
 
 ### Workspace-scoped state and central login
 
@@ -179,14 +180,13 @@ Only launch it from a trusted codebase, review the resolved directories printed 
 
 ## Configuration
 
-### Docker build targets and optional .NET SDKs
+### Image variants and optional .NET SDK
 
-The default `base` target includes Node.js, Copilot CLI, common tools, custom
-certificates, and the existing entrypoint. It contains neither .NET SDKs nor
-Microsoft's package repository. The optional `dotnet` target extends `base`
-with the Microsoft repository and .NET 8 and .NET 10 SDKs. A plain
-`docker build ./build/copilot` also produces the lightweight image through
-the final `default` stage.
+The default `base` image includes Node.js, Python 3, Copilot CLI, common tools,
+custom certificates, and the existing entrypoint. It contains neither the
+.NET SDK nor Microsoft's package repository. The optional .NET feature adds
+the Microsoft repository and .NET 10 SDK. A plain
+`docker build ./build/copilot` produces the lightweight base image.
 
 Opt in from the selected `.code-workspace` file:
 
@@ -203,26 +203,138 @@ setting resolves to `base`; explicit `base` is also accepted. Other values are
 rejected. No workspace file, newly generated workspaces, and stack authentication
 commands use `base`. The repository's own workspace leaves the setting absent.
 
-The launchers pass the resolved `COPILOT_BUILD_TARGET` in Compose's environment,
-overriding any inherited value for that invocation. Compose uses it for both the
-build target and a separate image tag per variant, so switching workspaces cannot
-reuse the other variant. Compose builds a missing image on first launch; rebuild
+The launchers translate workspace settings to `CONTAINER_VARIANT`, overriding any
+inherited value for that invocation. Compose uses it for both the build and image
+tag, so switching workspaces cannot reuse the wrong variant. Compose builds a missing image on first launch; rebuild
 explicitly after changing the Dockerfile, certificates, or Copilot version.
 
-Direct Compose commands do not parse workspace files. They default to `base`;
-set the environment variable for **both build and run** to select .NET:
+Direct Compose commands do not parse workspace files. Set `CONTAINER_VARIANT`
+for **both build and run**. Supported values are `base` (the default when unset
+or empty), `dotnet`, `kerberos`, and `kerberos-dotnet`. The tag matches the
+selected value, for example `copilot-copilot:base` or
+`copilot-copilot:kerberos-dotnet`. Unknown combinations fail the build.
+For direct Compose use, `CONTAINER_VARIANT` replaces the former
+`COPILOT_BUILD_TARGET` and `COPILOT_KERBEROS_ENABLED` variables; they no longer
+select image features.
+
+To select .NET:
 
 ```bash
-COPILOT_BUILD_TARGET=dotnet docker-compose build
-COPILOT_BUILD_TARGET=dotnet docker-compose run --rm copilot dotnet --list-sdks
+CONTAINER_VARIANT=dotnet docker-compose build
+CONTAINER_VARIANT=dotnet docker-compose run --rm copilot dotnet --list-sdks
 ```
 
 ```powershell
-$env:COPILOT_BUILD_TARGET = "dotnet"
+$env:CONTAINER_VARIANT = "dotnet"
 docker-compose build
 docker-compose run --rm copilot dotnet --list-sdks
-Remove-Item Env:COPILOT_BUILD_TARGET
+Remove-Item Env:CONTAINER_VARIANT
 ```
+
+### Optional Kerberos authentication for .NET databases
+
+Enable the Kerberos client independently of the SDK selection in your
+`.code-workspace` settings:
+
+```json
+"settings": {
+  "copilot.dockerBuildTarget": "dotnet",
+  "copilot.kerberosEnabled": true,
+  "copilot.kerberosConfig": "./krb5.conf"
+}
+```
+
+`copilot.kerberosEnabled` defaults to `false` when absent or null; otherwise it
+must be a JSON boolean. Enabled images install `krb5-user` and
+`libgssapi-krb5-2`; disabled images do not explicitly add these packages.
+For example, the .NET image tag is `dotnet` without Kerberos and
+`kerberos-dotnet` with it.
+Stack authentication commands and workspaces without settings disable Kerberos.
+
+When enabled, `copilot.kerberosConfig` is required. It must reference a readable
+host file, either absolute or relative to the **`.code-workspace` file**, not
+the selected Workspace folder. The launchers validate it and mount it read-only
+at `/etc/krb5.conf`. Ensure the mapped container user can also read it. Keep
+organization-specific configuration local; never store passwords, keytabs, or
+ticket caches in source control or the image.
+
+Obtain your actual AD realm, domain controllers, and domain mappings from your
+AD team. The realm is **not necessarily `SIDMAR.BE`**. For example, replace all
+placeholders in this local `krb5.conf` before use:
+
+```ini
+[libdefaults]
+    default_realm = YOUR.AD.REALM
+    rdns = false
+
+[realms]
+    YOUR.AD.REALM = {
+        kdc = dc1.your.ad.domain
+        kdc = dc2.your.ad.domain
+    }
+
+[domain_realm]
+    .your.ad.domain = YOUR.AD.REALM
+    your.ad.domain = YOUR.AD.REALM
+```
+
+The container must have corporate DNS and network access to the domain
+controllers and SQL Server. Configure Docker/Compose DNS for your network if
+necessary. The host (or Docker Desktop VM) clock must be synchronized; the
+container shares that clock. Installing Kerberos does not configure any of these
+infrastructure prerequisites.
+
+Rebuild the selected variant explicitly (direct Compose commands do not read
+workspace settings):
+
+```bash
+CONTAINER_VARIANT=kerberos-dotnet docker-compose build
+```
+
+```powershell
+$env:CONTAINER_VARIANT = "kerberos-dotnet"
+docker-compose build
+Remove-Item Env:CONTAINER_VARIANT
+```
+
+Launch `copilot` from the directory containing the workspace file. While it
+runs, open your own terminal in that **same container**, using the printed
+container name and mapped UID/GID (PowerShell defaults to `1000:1000`):
+
+```bash
+docker exec -it --user 1000:1000 copilot-<project>-<timestamp> bash
+```
+
+Compose sets `KRB5CCNAME=FILE:/tmp/krb5cc_<PUID>` in the container environment.
+The Linux launcher also sets it explicitly to match its UID override. This
+makes the cache visible to the already-running Copilot process and subsequent
+terminals; exporting a variable only in your terminal cannot update an existing
+process's environment.
+
+In that terminal, verify the Linux user and cache, then obtain a ticket:
+
+```bash
+id
+echo "$KRB5CCNAME"   # Must match FILE:/tmp/krb5cc_$(id -u)
+kinit your.username@YOUR.AD.REALM
+klist
+kvno MSSQLSvc/DBFTNTSDVLP.sidmar.be:1433
+cd /workspace/path/to/generator
+dotnet run --project FTNTS.CodeGenerator.csproj -c Release --no-build
+```
+
+`kinit` prompts for your password interactively: **do not paste it into chat**.
+Use the actual SQL Server hostname and port in `kvno`; have your AD/DBA team
+verify that SPN if it fails. No connection-string change is required for an
+application already configured for integrated authentication. Copilot-issued
+commands must use the same Linux user, container, and ticket cache. The Release
+output must already exist for `--no-build`.
+
+Tickets expire: renew or repeat `kinit` as permitted by your AD policy, and use
+`kdestroy` to remove them when finished. The cache is container-local and is
+removed when the launcher's `--rm` container exits; it is not shared across
+launches. For direct Compose runs, use the same build variables and add
+`-v /absolute/path/krb5.conf:/etc/krb5.conf:ro` yourself.
 
 ### User ID mapping
 

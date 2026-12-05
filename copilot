@@ -16,6 +16,9 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "$LAUNCHER_SOURCE")" && pwd -P)
 COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yaml"
 # Workspace configuration is authoritative, including when no workspace is selected.
 export COPILOT_BUILD_TARGET=base
+export COPILOT_KERBEROS_ENABLED=0
+export CONTAINER_VARIANT=base
+KERBEROS_CONFIG=
 
 fail() {
     echo "copilot: $*" >&2
@@ -234,6 +237,24 @@ $target = 'base' if !defined($target) || (!ref($target) && $target =~ /^\s*$/);
 abort_parse("Invalid copilot.dockerBuildTarget in '$source': expected 'base' or 'dotnet'.")
     if ref($target) || ($target ne 'base' && $target ne 'dotnet');
 print "$target", "\0";
+
+my $kerberos = ref($workspace_data->{settings}) eq 'HASH'
+    ? $workspace_data->{settings}->{'copilot.kerberosEnabled'}
+    : undef;
+abort_parse("Invalid copilot.kerberosEnabled in '$source': expected a boolean.")
+    if defined($kerberos) && !JSON::PP::is_bool($kerberos);
+print $kerberos ? '1' : '0', "\0";
+
+my $config = ref($workspace_data->{settings}) eq 'HASH'
+    ? $workspace_data->{settings}->{'copilot.kerberosConfig'}
+    : undef;
+if ($kerberos) {
+    abort_parse("Invalid copilot.kerberosConfig in '$source': expected a nonempty file path.")
+        if !defined($config) || ref($config) || $config !~ /\S/ || $config =~ /\0/;
+    print "$config", "\0";
+} else {
+    print "\0";
+}
 PERL
     then
         error_message=$(<"$parse_error")
@@ -244,9 +265,25 @@ PERL
     mapfile -d '' -t WORKSPACE_FOLDER_PATHS <"$parse_output"
     rm -f -- "$parse_output" "$parse_error"
 
-    [[ ${#WORKSPACE_FOLDER_PATHS[@]} -eq 3 ]] ||
+    [[ ${#WORKSPACE_FOLDER_PATHS[@]} -eq 5 ]] ||
         fail "Workspace parser returned an unexpected result for '$workspace_file'."
     COPILOT_BUILD_TARGET=${WORKSPACE_FOLDER_PATHS[2]}
+    COPILOT_KERBEROS_ENABLED=${WORKSPACE_FOLDER_PATHS[3]}
+    if [[ "$COPILOT_KERBEROS_ENABLED" == 1 ]]; then
+        CONTAINER_VARIANT=kerberos
+        [[ "$COPILOT_BUILD_TARGET" != dotnet ]] || CONTAINER_VARIANT=kerberos-dotnet
+    else
+        CONTAINER_VARIANT=$COPILOT_BUILD_TARGET
+    fi
+    if [[ "$COPILOT_KERBEROS_ENABLED" == 1 ]]; then
+        KERBEROS_CONFIG=${WORKSPACE_FOLDER_PATHS[4]}
+        if [[ "$KERBEROS_CONFIG" != /* ]]; then
+            KERBEROS_CONFIG="$(dirname -- "$workspace_file")/$KERBEROS_CONFIG"
+        fi
+        [[ -f "$KERBEROS_CONFIG" && -r "$KERBEROS_CONFIG" ]] ||
+            fail "Kerberos configuration file does not exist or is unreadable: $KERBEROS_CONFIG"
+        KERBEROS_CONFIG=$(realpath -e -- "$KERBEROS_CONFIG")
+    fi
 }
 
 resolve_workspace_directory() {
@@ -438,6 +475,7 @@ GROUP_ID=$(id -g)
 
 printf 'VS Code workspace: %s\n' "$WORKSPACE_DISPLAY"
 printf 'Docker build target: %s\n' "$COPILOT_BUILD_TARGET"
+printf 'Kerberos enabled:   %s\n' "$COPILOT_KERBEROS_ENABLED"
 printf 'Host root:          %s\n' "$ROOT"
 printf 'Host workspace:     %s\n' "$WORKSPACE"
 printf 'Docker mount:       %s -> /workspace\n' "$ROOT"
@@ -448,6 +486,11 @@ printf 'Container name:     %s\n' "$CONTAINER_NAME"
 echo "Copilot mode:       YOLO, all paths allowed"
 
 select_compose_command
+
+KERBEROS_ARGUMENTS=()
+if [[ "$COPILOT_KERBEROS_ENABLED" == 1 ]]; then
+    KERBEROS_ARGUMENTS=(-v "$KERBEROS_CONFIG:/etc/krb5.conf:ro")
+fi
 
 MANDATORY_COPILOT_ARGUMENTS=()
 has_allow_all_paths=0
@@ -468,6 +511,8 @@ DOCKER_ARGUMENTS=(
     -e "COPILOT_CONFIG_DIR=$CONTAINER_CONFIG"
     -e "PUID=$USER_ID"
     -e "PGID=$GROUP_ID"
+    -e "KRB5CCNAME=FILE:/tmp/krb5cc_$USER_ID"
+    "${KERBEROS_ARGUMENTS[@]}"
     copilot
     copilot
     "${MANDATORY_COPILOT_ARGUMENTS[@]}"
